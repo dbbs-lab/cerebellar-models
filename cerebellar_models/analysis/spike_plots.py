@@ -291,7 +291,7 @@ class RasterPSTHPlot(SpikePlot):
             _, newIds = np.unique(loc_spikes[i].array_annotations["senders"], return_inverse=True)
             cell_params = loc_params_raster.copy()
             if "s" not in cell_params and self.nb_neurons[i] > 0:
-                cell_params["s"] = 50.0 / self.nb_neurons[i]
+                cell_params["s"] = 40.0 / self.nb_neurons[i]
             color = (
                 self.labelled_dict_colors[ct][:3]
                 if ct in self.labelled_dict_colors
@@ -305,7 +305,6 @@ class RasterPSTHPlot(SpikePlot):
                     color=color,
                     **cell_params,
                 )
-            ax.invert_yaxis()
             ax.set_xlim(
                 [0, self.time_to - self.time_from]
                 if relative_time
@@ -313,7 +312,9 @@ class RasterPSTHPlot(SpikePlot):
             )
             ax.get_xaxis().set_visible(False)
             ax.set_ylabel("Neuron id")
-            ax.set_title(f"{ct}")
+            for label in ax.get_yticklabels():
+                label.set_verticalalignment("bottom")
+            ax.set_title(ct.replace("_", " "))
 
             ax = self.get_ax(i)[1]
             if self.nb_neurons[i] > 0:
@@ -324,13 +325,13 @@ class RasterPSTHPlot(SpikePlot):
                     color=color,
                     **params_psth,
                 )
-            ax.set_xlabel("Time in ms")
+            ax.set_xlabel("Time [ms]")
             ax.set_xlim(
                 [0, self.time_to - self.time_from]
                 if relative_time
                 else [self.time_from, self.time_to]
             )
-            ax.set_ylabel("Firing rate [Hz]")
+            ax.set_ylabel("Firing \nrate [Hz]")
 
 
 class Spike2Columns(SpikePlot):
@@ -578,11 +579,11 @@ class SimResultsTable(TablePlot, SpikePlot):
             self.table_values.append(
                 [
                     (
-                        "{:.2} pm {:.2}".format(np.mean(all_fr), np.std(all_fr))
+                        "{:.2f} ± {:.2f}".format(np.mean(all_fr), np.std(all_fr))
                         if len(all_fr) > 0
                         else "/"
                     ),
-                    "{:.2} pm {:.2}".format(np.mean(isi), np.std(isi)) if len(isi) > 0 else "/",
+                    "{:.2f} ± {:.2f}".format(np.mean(isi), np.std(isi)) if len(isi) > 0 else "/",
                 ]
             )
         self.rows = [self.extract_ct_name(ct) for ct in self.populations]
@@ -753,7 +754,7 @@ class BasicSimulationReport(SpikeSimulationReport):
         )
         num_labelled_ct = len(self.populations)
         raster = RasterPSTHPlot(
-            (15, 3 * np.ceil(num_labelled_ct / 2)),
+            (15, 4 * np.ceil(num_labelled_ct / 2)),
             spiking_results=self.spiking_results,
         )
         table = SimResultsTable(
