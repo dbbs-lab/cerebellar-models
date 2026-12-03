@@ -571,7 +571,6 @@ class MorphologyBender:
                                 )
                             ]
                         )
-        morphology.close_gaps()
         morphology.optimize(force=True)
         return morphology
 
