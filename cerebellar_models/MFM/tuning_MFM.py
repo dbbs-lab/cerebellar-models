@@ -19,8 +19,8 @@ Classes
 - :class:`TuningMFM`         NSGA-II tuning of the connection gains against those
   targets, parallelised, with per-generation tracking plots, Pareto front + knee
   selection, and the final gains saved to json (loadable by ``simulate_mfm.py``).
-- :class:`SimulateforValidation`  run an SNN stimulation protocol and the tuned
-  MFM side by side (SNN raster + SNN-vs-MFM mean firing).
+- :class:`~cerebellar_models.MFM.simulate_mfm.SimulateforValidation`  run an SNN
+  stimulation protocol and the tuned MFM side by side (SNN raster + SNN-vs-MFM mean firing).
 """
 
 import json

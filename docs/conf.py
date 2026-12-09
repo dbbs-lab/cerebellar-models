@@ -36,7 +36,15 @@ extensions = [
     "sphinx_extensions",
 ]
 autodoc_type_aliases = {"JobPool": "bsb.services.pool.JobPool"}
-autodoc_mock_imports = ["nest"]
+# nest and the MFM-only third-party deps (mfm extra) are not installed in the docs build;
+# mock them so autodoc can import cerebellar_models.MFM.* without them.
+autodoc_mock_imports = ["nest", "pymoo", "pandas", "joblib", "tqdm"]
+
+# third-party base classes (pymoo) have no intersphinx inventory; don't nitpick them.
+nitpick_ignore = [
+    ("py:class", "pymoo.core.problem.Problem"),
+    ("py:class", "pymoo.core.callback.Callback"),
+]
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
