@@ -119,10 +119,6 @@ lives in the package [`cerebellar_models.MFM`](cerebellar_models/MFM) (install t
 dependencies with the `mfm` extra); the [`MFM_pipeline/`](MFM_pipeline) folder drives it as
 **five** numbered, self-contained steps:
 
-<p align="center">
-  <img src="docs/images/mfm_pipeline_overview.png" alt="auto-MFM: automated derivation of the cerebellar mean-field model from a spiking network" width="92%">
-</p>
-
 | step | folder | what it does |
 |------|--------|--------------|
 | **1. SNN** | `1_snn_simulations/` | run the spiking network across mossy-fibre drives (prerequisite the rest of the pipeline *reads*). `run_snn_sims.py`, `control_json.py`. |
