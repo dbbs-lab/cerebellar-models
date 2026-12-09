@@ -44,7 +44,7 @@ MFM_POPS = ["GrC", "GoC", "MLI", "PC"]
 def band_label(order):
     """Legend text describing what the ±std band around the MFM trace represents, per
     master-equation order: the genuine integrated covariance at 2nd order, or the
-    finite-size Poisson (shot-noise) spread of N neurons at 1st order (see :meth:`std`)."""
+    finite-size Poisson (shot-noise) spread of N neurons at 1st order (see ``std``)."""
     return "±1 SD (2nd-order covariance)" if order == 2 else "±1 SD (finite-size, N)"
 
 
@@ -112,18 +112,19 @@ class MeanFieldSimulation:
     Run the cerebellar mean-field model from loaded analytical TFs.
 
     :param find_fixed_point: integrator with the signature
-        ``f(TFgrc, TFgoc, TFmli, TFpc, ci_vec, t, w, f_mossy,
-           Ngrc, Ngoc, Nmossy, Nmli, Npc, T, verbose=False) -> X[len(t), n_state]``;
+        ``f(TFgrc, TFgoc, TFmli, TFpc, ci_vec, t, w, f_mossy, Ngrc, Ngoc, Nmossy, Nmli, Npc, T, verbose=False) -> X[len(t), n_state]``;
         defaults to the order-selected integrator in
         :mod:`cerebellar_models.MFM.master_equation` (``integrate_second_order``
         for ``order=2``, ``integrate_first_order`` for ``order=1``)
     :param tfs: dict label -> callable TF, with labels ``GrC, GoC, MLI, PC`` (see
-        :data:`TF_ORDER`). ``GoC`` must be a three-input TF ``tf(fm, fgrc, fgoc, w)``,
+        ``TF_ORDER``). ``GoC`` must be a three-input TF ``tf(fm, fgrc, fgoc, w)``,
         the others two-input ``tf(fe, fi, w)`` (e.g. ``AnalyticalTransferFunction``)
     :param network_sizes: dict with ``Ngrc, Ngoc, Nmossy, Nmli, Npc``
     :param ci_vec: initial condition of the mean-field state vector
-    :param sim_len, dt: simulation length and time step in seconds
-    :param T, w: master-equation time constant and adaptation coupling
+    :param sim_len: simulation length in seconds
+    :param dt: integration time step in seconds
+    :param T: master-equation time constant
+    :param w: adaptation coupling
     :param order: master-equation order, ``2`` (default) integrates the full
         second-order system (means + covariances), ``1`` only the population means
     :param backnoise_rate: background mossy noise rate in Hz (used when no
@@ -184,8 +185,7 @@ class MeanFieldSimulation:
         ``<tf_dir>/analyticalTF_{cell_name}.json``.
 
         :param cell_names: dict label -> saved cell name, e.g.
-            ``{"GrC": "granule_cell", "GoC": "golgi_cell", "MLI": "mli_cell",
-               "PC": "purkinje_cell_Z-"}``
+            ``{"GrC": "granule_cell", "GoC": "golgi_cell", "MLI": "mli_cell", "PC": "purkinje_cell_Z-"}``
         :param alphas: optional dict label -> alpha override (defaults to the
             fitted alpha stored in each TF json)
         """
@@ -211,7 +211,7 @@ class MeanFieldSimulation:
         ``"GoC_to_GrC"``, ``"GrC_to_PC"``, ...), where ``presyn`` matches a TF channel
         tag and ``post`` is the mean-field population label. Each gain scales that
         channel's conductance; unspecified connections keep gain 1.0. The applied
-        values are stored on :attr:`gains` for provenance.
+        values are stored on ``gains`` for provenance.
         """
         self.gains = dict(gains)
         for label, tf in self.tfs.items():
@@ -220,7 +220,7 @@ class MeanFieldSimulation:
 
     def set_alphas(self, alphas):
         """Override the per-population TF gain ``alpha`` from ``{label: alpha}``
-        (the knob tuned in ``tuning_MFM.py`` alpha mode). Stored on :attr:`alphas`."""
+        (the knob tuned in ``tuning_MFM.py`` alpha mode). Stored on ``alphas``."""
         self.alphas = dict(alphas)
         for label, a in alphas.items():
             self.tfs[label].alpha = float(a)

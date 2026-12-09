@@ -268,7 +268,7 @@ class AnalyticalTransferFunction:
 
     def set_gains(self, tag_gains, default=1.0):
         """Set the per-channel synaptic gain from ``{channel_tag: gain}`` (channels are
-        identified by their entry in :attr:`tags`). Missing tags keep ``default``.
+        identified by their entry in ``tags``). Missing tags keep ``default``.
         The gain scales the channel's effective conductance Q in the TF; it is the
         connection knob optimised by ``tuning_MFM.py``."""
         for tag, chan in zip(self.tags, self.params["exc"] + self.params["inh"]):
