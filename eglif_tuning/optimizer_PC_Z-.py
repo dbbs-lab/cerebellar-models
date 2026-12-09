@@ -1,8 +1,4 @@
-import logging
-import os
-import warnings
-
-from optimizer_GrC import *
+from utils import *
 
 from cerebellar_models.optimization.features import *
 from cerebellar_models.optimization.fitness import *
@@ -34,25 +30,48 @@ cell_params = {
 }
 
 protocol = {
-    "start_stim": 1000.5,
-    "end_stim": 2000.0,
-    "duration": 3000.0,
+    "start_stim": 200.0,
+    "end_stim": 700.0,
+    "duration": 2000.0,
     "threshold": cell_params["V_th"],
 }
 
+KADAP_MAX = 4.0
+
+REGIME = "stability"
+
+# Regime constraints (oscillatory_constrain / stability_constrain)
+# Each regime needs its own k_2 upper bound so the induced k_adap floor never
+# exceeds KADAP_MAX (floor(k2_max) = KADAP_MAX) -> feasible region stays non-empty.
+_tau_m, _C_m = cell_params["tau_m"], cell_params["C_m"]
+if REGIME == "oscillatory":
+    _constraint_fn, _constraint_name = oscillatory_constrain, "Delta<0: kadap>(C/4)(k2+1/tau)^2"
+    _k2_upper = (4.0 * KADAP_MAX / _C_m) ** 0.5 - 1.0 / _tau_m
+elif REGIME == "stability":
+    _constraint_fn, _constraint_name = stability_constrain, "det>0: kadap>(C/tau)*k2"
+    _k2_upper = KADAP_MAX * _tau_m / _C_m
+else:
+    raise ValueError(f"REGIME must be 'oscillatory' or 'stability', got {REGIME!r}")
+
 bounds = {
     "I_e": (0.01, 1500.0),
-    "k_adap": (0.0, 0.50),
-    "k_2": (
-        1.0 / cell_params["tau_m"] - 1e-9,
-        2.0,
-    ),  # ensure oscillatory/damped oscillations regimes (k2>1/tau_m)
+    "k_adap": (0.0, KADAP_MAX),
+    "k_2": (1.0 / _tau_m - 1e-9, _k2_upper),  # lower = trace<0 (k_2 >= 1/tau_m)
     "A1": (0.01, 2500.0),  # 2000
     "A2": (0.01, 1500.0),
     "k_1": (0.0, 2.0),
 }
 
 data_folder = os.path.join(os.path.dirname(__file__), "tofit_eglif/results_tofitEglif/PC_Z-/")
+
+LOSS_KWARGS = {
+    curvature_loss: {"use_max_slope_penalty": True},
+    # uniform gap: equal weight on every supra-threshold current (incl. the 900 pA end),
+    # so the high-current magnitude is fit tightly and Z-/Z+ do not cross there.
+    gap_loss: {"weighted": None, "metric": "absolute"},
+    # neg-current rebound (same as Z+): post-stim rebound firing on negative steps
+    post_rebound_loss: {"sign": "neg", "window": 150.0, "scale": 7},
+}
 
 
 # EVALUATION function
@@ -68,11 +87,15 @@ def evaluate_PC(opt, ind, cell_params=None):
     pacemaking = pacemaking_loss(targ, nest)
     cv_err = cv_loss(targ, nest)
     rheo, thr = rheobase_loss(nest, targ)
-    sel = currents_above_thr(targ, thr)
-    curv = curvature_loss(targ, nest, sel, use_max_slope_penalty=True)
-    gap = gap_loss(targ, nest, sel)
-    adap = adaptation_index_loss(targ, nest, protocol, sel=sel)
-    neg_loss = post_rebound_loss(targ, nest, protocol, thr=thr, sign="neg", window=150.0, scale=7)
+    sel = currents_above_thr(targ, thr)  # includes the onset point
+    sel_shape = np.sort(sel)[2:]  # drop rheobase + next (onset transition) -> f-I shape losses
+    curv = curvature_loss(targ, nest, sel_shape, **LOSS_KWARGS[curvature_loss])
+    gap = gap_loss(targ, nest, sel, **LOSS_KWARGS[gap_loss])
+    # dedicated near-rheobase negative-firing objective: the f-I rate error on the
+    # onset_neg_sel = sel[sel < 0]
+    # onset_neg = gap_loss(targ, nest, onset_neg_sel) if onset_neg_sel.size else 0.0
+    # adap = adaptation_index_loss(targ, nest, protocol, sel=sel_shape)
+    neg_loss = post_rebound_loss(targ, nest, protocol, thr=thr, **LOSS_KWARGS[post_rebound_loss])
 
     return (
         float(pacemaking),
@@ -80,7 +103,7 @@ def evaluate_PC(opt, ind, cell_params=None):
         float(rheo),
         float(curv),
         float(gap),
-        float(adap),
+        # float(adap),
         float(neg_loss),
     )
 
@@ -95,12 +118,13 @@ if __name__ == "__main__":
             "rheobase_error",
             "curv_error",
             "gap_error",
-            "adaptation_index_error",
+            # "adaptation_index_error",
             "neg_lat_error",
+            # "onset_neg_gap_error",
         ]
     }
 
-    archive = ArchiveND(eps_vec=[0.05] * 7, tau_vec=[0.15] * 7, cap=1000)
+    archive = ArchiveND(eps_vec=[0.05] * 6, tau_vec=[0.15] * 6, cap=1000)
 
     opt = Optimizer(
         multicomp_data=data_folder,
@@ -111,7 +135,7 @@ if __name__ == "__main__":
         fitness=fitness,
         bounds=bounds,
         archive=archive,
-        knee_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        knee_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0],  # 1.0],
     )
 
     # --- Constraints ---
@@ -124,8 +148,8 @@ if __name__ == "__main__":
     )
     opt.add_constraint(
         Constraint(
-            func=kadap_constrain,
-            name="kadap>=f(k2)",
+            func=_constraint_fn,
+            name=_constraint_name,
             ctx={
                 "idx_kadap": opt.opt_params.index("k_adap"),
                 "idx_k2": opt.opt_params.index("k_2"),
@@ -136,11 +160,16 @@ if __name__ == "__main__":
     )
 
     # --- Initialization & Evaluation ---
-    opt.FI_SNAPSHOT_INTERVAL = 2
+    opt.FI_SNAPSHOT_INTERVAL = 5
     opt.init_params_fn = random_init
     opt.evaluate_fn = evaluate_PC
+    opt.fitness_params = LOSS_KWARGS
     opt.print_evolution = True
+    opt.select_from_archive = True
+
     opt.N_GEN = 150
+    opt.POP_SIZE = 128
+    opt.INDPB = 0.17
     output_folder = "PC_Z-_opt"
     os.makedirs(output_folder, exist_ok=True)
     opt.output_path = output_folder

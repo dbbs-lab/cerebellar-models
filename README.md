@@ -40,12 +40,18 @@ Cerebellar-models can be installed from PyPI through `pip`:
 pip install cerebellar-models
 ```
 
-To include simulation support for NEST and/or NEURON:
+To include simulation support for NEST and/or NEURON, or the mean-field model pipeline:
 
 ```bash
-    pip install cerebellar-models[nest]  # For NEST
+    pip install cerebellar-models[nest]    # For NEST
     pip install cerebellar-models[neuron]  # For NEURON
+    pip install cerebellar-models[mfm]     # For the mean-field model (cerebellar_models.MFM)
 ```
+
+The `mfm` extra pulls the dependencies used by `cerebellar_models.MFM` / `MFM_pipeline`
+(numpy&lt;2, scipy, pandas, pymoo, joblib, tqdm) for analytical-TF fitting, NSGA gain tuning
+and master-equation simulation. Regenerating the *numerical* TFs from single-cell NEST runs
+additionally needs the `nest` extra, so combine them: `pip install cerebellar-models[mfm,nest]`.
 
 #### Developers
 Developers best use pip's *editable* install. This creates a live link between the
@@ -54,8 +60,10 @@ installed package and the local git repository:
 ```bash
  git clone git@github.com:dbbs-lab/cerebellar-models
  cd cerebellar_models
- # do not forget to add the optional simulators supports required.
- pip install -e .[nest]
+ # do not forget to add the optional simulators supports / the mfm extra required.
+ pip install -e .[nest]            # simulators
+ pip install -e .[mfm]             # mean-field model pipeline
+ pip install -e .[mfm,nest]        # both (e.g. to also regenerate numerical TFs)
 ```
 
 ## Contents
@@ -100,6 +108,39 @@ run the following command in your terminal:
 ```bash
 bsb simulate cerebellum.hdf5 simulation_name -o output_file_name -v4
 ```
+
+## Mean-field model (MFM) pipeline
+
+Beyond the spiking (BSB/NEST) circuit, this repository builds a **mean-field model** of
+the cerebellar cortex (GrC, GoC, MLI, PC populations) in the semi-analytical
+transfer-function formalism of Zerlaut & Destexhe (AdEx/EGLIF; El Boustani–Destexhe
+second-order master equation), following Lorenzi et al. (2026) [1]. The reusable machinery
+lives in the package [`cerebellar_models.MFM`](cerebellar_models/MFM) (install the
+dependencies with the `mfm` extra); the [`MFM_pipeline/`](MFM_pipeline) folder drives it as
+**five** numbered, self-contained steps:
+
+| step | folder | what it does |
+|------|--------|--------------|
+| **1. SNN** | `1_snn_simulations/` | run the spiking network across mossy-fibre drives (prerequisite the rest of the pipeline *reads*). `run_snn_sims.py`, `control_json.py`. |
+| **2. Numerical TF** | `2_numerical_TFs/` | measure each population's transfer function (output rate vs presynaptic rates) from isolated single-cell simulations; `MLI_TF.py` fuses basket + stellate. → `output_TFs/`. |
+| **3. Analytical TF** | `3_analytical_TFs/` | fit the semi-analytical (Zerlaut–Destexhe EGLIF) TF to each numerical template (`fitting_*.py`). → `output_analytical_TFs/`. |
+| **4. Gain tuning** | `4_tuning_MFM/` | tune the per-connection synaptic gains so the recurrent mean-field reproduces the SNN response curves. → `output_MFM_tuning/MFM_<mz>_tuned/`. |
+| **5. Simulate & validate** | `5_simulate_MFM/` | run the tuned model under mossy protocols and validate it against the SNN (grid + Purkinje Z+/Z- figures). → `output_MFM_sims/`. |
+
+### Usage example
+
+```bash
+# full construction (steps 2→5, both microzones), self-contained under MFM_pipeline/output/
+python MFM_pipeline/run_mfm_construction_full.py
+```
+
+See the [MFM pipeline documentation](https://cerebellar-models.readthedocs.io/en/latest/mfm-pipeline.html)
+for specifics about the methodology and [`MFM_pipeline/README.md`](MFM_pipeline/README.md) for
+the folder-by-folder layout.
+
+> [1] Lorenzi, R., De Grazia, M., Kingshott, C. G. W., Palesi, F., D'Angelo, E., &
+> Casellato, C. (2026). Automated derivation of mean field models from spiking neural
+> networks for the simulation of brain dynamics. *Neural Networks*, 109872.
 
 ## Acknowledgements
 This research has received funding from the European Union’s Horizon 2020 Framework

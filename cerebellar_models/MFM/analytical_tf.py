@@ -21,7 +21,10 @@ def effective_Vthre(Y, muV, sV, TvN, Gl, Cm, alpha):
 
 def threshold_func(muV, sV, TvN, muGn, *P):
     """
-    Phenomenological threshold in the fluctuation moments.
+    Phenomenological threshold in the fluctuation moments. The basis is chosen by
+    len(P): 5 -> ntmf EGLIF linear threshold [1, v, s, t, log muGn]
+    (threshold_func_EGLIF); otherwise -> ntmf second-order eff_thresh basis
+    [1, v, s, t, v2, s2, t2, v*s, v*t, s*t] (NO log term), truncated to len(P).
     """
     muV0, DmuV0 = -60e-3, 10e-3
     sV0, DsV0 = 4e-3, 6e-3
@@ -29,8 +32,17 @@ def threshold_func(muV, sV, TvN, muGn, *P):
     v = (muV - muV0) / DmuV0
     s = (sV - sV0) / DsV0
     t = (TvN - TvN0) / DTvN0
-    basis = [1.0, v, s, t, np.log(muGn)]
+    if len(P) == 5:
+        basis = [1.0, v, s, t, np.log(muGn)]
+    else:
+        basis = [1.0, v, s, t, v * v, s * s, t * t, v * s, v * t, s * t]
     return sum(P[k] * basis[k] for k in range(len(P)))
+
+
+# number of threshold-polynomial coefficients for each expansion order
+# 1 = ntmf EGLIF linear parity (5-term, with log muGn)
+# 2 = ntmf eff_thresh second-order (10-term, NO log)
+_N_P_BY_ORDER = {1: 5, 2: 10}
 
 
 def compute_statistics_eglif(fe, fi, XX, params, use_plv=True):
@@ -45,11 +57,21 @@ def compute_statistics_eglif(fe, fi, XX, params, use_plv=True):
         raise ValueError(f"expected {len(exc)} excitatory rates, got {len(fe)}")
     if len(fi) != len(inh):
         raise ValueError(f"expected {len(inh)} inhibitory rates, got {len(fi)}")
+    # presynaptic rates are physically non-negative; clamp so the master-equation
+    # finite-difference derivatives (which probe fe/fi ± df/2) stay in the TF domain
+    # and never drive sV^2 negative. The fitting grids are already >= 0, so this is a
+    # no-op there.
+    fe = [np.maximum(f, 0.0) for f in fe]
+    fi = [np.maximum(f, 0.0) for f in fi]
 
     pe = [c.get("plv", 1.0) if use_plv else 1.0 for c in exc]
     pi = [c.get("plv", 1.0) if use_plv else 1.0 for c in inh]
-    muGe = [c["Q"] * c["K"] * c["Te"] * f * p for c, f, p in zip(exc, fe, pe)]
-    muGi = [c["Q"] * c["K"] * c["Ti"] * f * p for c, f, p in zip(inh, fi, pi)]
+    # per-connection synaptic gain (default 1.0): scales the effective quantal
+    # conductance Q of each channel, the knob tuned in tuning_MFM.py
+    ge = [c.get("gain", 1.0) for c in exc]
+    gi = [c.get("gain", 1.0) for c in inh]
+    muGe = [c["Q"] * g * c["K"] * c["Te"] * f * p for c, g, f, p in zip(exc, ge, fe, pe)]
+    muGi = [c["Q"] * g * c["K"] * c["Ti"] * f * p for c, g, f, p in zip(inh, gi, fi, pi)]
     muG = Gl + sum(muGe) + sum(muGi)  # total input conductance
     muV = (
         np.e
@@ -63,14 +85,18 @@ def compute_statistics_eglif(fe, fi, XX, params, use_plv=True):
     muGn, Tm = muG / Gl, Cm / muG
 
     sV2, Tv_num = 0.0, 0.0
-    for c, f in zip(exc, fe):
-        U, Te = c["Q"] / muG * (c["Ee"] - muV), c["Te"]
-        sV2 = sV2 + (2 * Tm + Te) * ((np.e * U * Te) / (2 * (Te + Tm))) ** 2 * c["K"] * f
-        Tv_num = Tv_num + c["K"] * (f + 1e-9) * U**2 * Te**2 * np.e**2
-    for c, f in zip(inh, fi):
-        U, Ti = c["Q"] / muG * (c["Ei"] - muV), c["Ti"]
-        sV2 = sV2 + (2 * Tm + Ti) * ((np.e * U * Ti) / (2 * (Ti + Tm))) ** 2 * c["K"] * f
-        Tv_num = Tv_num + c["K"] * (f + 1e-9) * U**2 * Ti**2 * np.e**2
+    # shot-noise variance uses the EFFECTIVE convergence K·plv (same as the mean muGe),
+    # so the PLV reduces the mean AND the fluctuations consistently — matching Lorenzi's
+    # K_eff = K·plv (applied everywhere) and the numerical TF (built with K·plv synapses).
+    # plv multiplies the K·f count; the per-event amplitude U keeps Q·gain (no plv).
+    for c, g, f, p in zip(exc, ge, fe, pe):
+        U, Te = c["Q"] * g / muG * (c["Ee"] - muV), c["Te"]
+        sV2 = sV2 + (2 * Tm + Te) * ((np.e * U * Te) / (2 * (Te + Tm))) ** 2 * c["K"] * p * f
+        Tv_num = Tv_num + c["K"] * p * (f + 1e-9) * U**2 * Te**2 * np.e**2
+    for c, g, f, p in zip(inh, gi, fi, pi):
+        U, Ti = c["Q"] * g / muG * (c["Ei"] - muV), c["Ti"]
+        sV2 = sV2 + (2 * Tm + Ti) * ((np.e * U * Ti) / (2 * (Ti + Tm))) ** 2 * c["K"] * p * f
+        Tv_num = Tv_num + c["K"] * p * (f + 1e-9) * U**2 * Ti**2 * np.e**2
     sV = np.sqrt(sV2)
     Tv = 0.5 * Tv_num / ((sV + 1e-20) ** 2)
     TvN = Tv * Gl / Cm
@@ -85,8 +111,12 @@ def analytical_tf_rate(fe, fi, XX, alpha, params, P, use_plv=True):
     )
 
 
-def fit_two_step(Fout, fe, fi, w, params, alpha, maxiter=50000, verbose=False):
-    """Step 1: fit in threshold space; step 2: fit in rate space. Returns (P, MSE)."""
+def fit_two_step(Fout, fe, fi, w, params, alpha, maxiter=50000, verbose=False, poly_order=2):
+    """Step 1: fit in threshold space; step 2: fit in rate space. Returns (P, MSE).
+
+    ``poly_order`` selects the threshold-polynomial expansion: 1 -> 5 coefficients
+    (ntmf EGLIF parity: linear + log muGn), 2 -> 10 coefficients (ntmf eff_thresh:
+    quadratic/cross, NO log term; better shape for near-linear MLI/BC/SC templates)."""
     muV, sV, muGn, TvN = compute_statistics_eglif(fe, fi, w, params)
 
     i = np.where((Fout > 0.0) & (Fout < Fout.max()))
@@ -98,7 +128,7 @@ def fit_two_step(Fout, fe, fi, w, params, alpha, maxiter=50000, verbose=False):
     res1 = lambda p: np.mean(
         (Vth[ok] - threshold_func(muV[i][ok], sV[i][ok], TvN[i][ok], muGn[i][ok], *p)) ** 2
     )
-    p0 = np.zeros(5)
+    p0 = np.zeros(_N_P_BY_ORDER[poly_order])
     p0[0] = -50e-3
     P = minimize(res1, p0).x
 
@@ -172,16 +202,8 @@ def nest_to_mf(constants, exc_specs, inh_specs, name="cell"):
     return out
 
 
-_CELL_COLORS = {
-    "granule_cell": [0.7, 0.15, 0.15, 1.0],
-    "golgi_cell": [0, 0.45, 0.7, 1.0],
-    "purkinje_cell": [0.275, 0.800, 0.275, 1.0],
-    "purkinje_cell_Z+": [0.275, 0.800, 0.275, 1.0],
-    "purkinje_cell_Z-": [0.275, 0.800, 0.275, 1.0],
-    "basket_cell": [1, 0.647, 0, 1.0],
-    "stellate_cell": [1, 0.84, 0, 1.0],
-    "MLI": [1, 0.7435, 0, 1.0],
-}
+# single shared colour source (see cerebellar_models/MFM/utils.py)
+from cerebellar_models.MFM.utils import CELL_COLORS as _CELL_COLORS
 
 
 def _cell_cmap(cell_name):
@@ -243,6 +265,22 @@ class AnalyticalTransferFunction:
             else:
                 chan["plv"] = default
         return self
+
+    def set_gains(self, tag_gains, default=1.0):
+        """Set the per-channel synaptic gain from ``{channel_tag: gain}`` (channels are
+        identified by their entry in :attr:`tags`). Missing tags keep ``default``.
+        The gain scales the channel's effective conductance Q in the TF; it is the
+        connection knob optimised by ``tuning_MFM.py``."""
+        for tag, chan in zip(self.tags, self.params["exc"] + self.params["inh"]):
+            chan["gain"] = float(tag_gains.get(tag, default))
+        return self
+
+    def gains(self):
+        """Current per-channel gains as ``{channel_tag: gain}`` (1.0 if unset)."""
+        return {
+            tag: float(chan.get("gain", 1.0))
+            for tag, chan in zip(self.tags, self.params["exc"] + self.params["inh"])
+        }
 
     def load_plv(self, plv_path, metric="plv_mid", default=1.0):
         with open(plv_path) as f:
@@ -373,28 +411,38 @@ class AnalyticalTransferFunction:
             print(f"Fit MSE : {self.mse:.3f} Hz^2  (RMSE {np.sqrt(self.mse):.2f} Hz)")
 
     def plot_tf(self, numerical_tf=None, save=True, n=60, output_dir="."):
-        """3D surface of the analytical TF (single excitatory + single inhibitory only)."""
-        if self.n_exc != 1 or self.n_inh != 1:
-            raise NotImplementedError(
-                "plot_tf surface is only defined for 1-exc/1-inh TFs; use the "
-                "numerical 3D scatter for TFs with more inputs (e.g. the Golgi cell)."
-            )
+        """3D surface of the analytical TF over its first excitatory × first
+        inhibitory inputs. TFs with extra channels (e.g. the Golgi cell's 2nd
+        excitatory input -> 3D template) are plotted as a slice with those extra
+        channels held at their mid-range value."""
         if self.freq_axes is None:
             raise RuntimeError("No freq_axes stored; cannot pick a plotting domain.")
-        fe_ax, fi_ax = self.freq_axes
+        ne = self.n_exc
+        exc_tag, inh_tag = self.tags[0], self.tags[ne]
+        fe_ax, fi_ax = self.freq_axes[0], self.freq_axes[ne]
         FE, FI = np.meshgrid(
             np.linspace(fe_ax[0], fe_ax[-1], n), np.linspace(fi_ax[0], fi_ax[-1], n)
         )
-        Z = self.evaluate(FE, FI)
+        # extra channels (beyond the first exc and first inh) held at mid-range
+        extra_exc = [ax[len(ax) // 2] for ax in self.freq_axes[1:ne]]
+        extra_inh = [ax[len(ax) // 2] for ax in self.freq_axes[ne + 1 :]]
+        Z = self.evaluate(FE, *extra_exc, FI, *extra_inh)
 
         num_mean = num_FE = num_FI = None
         zmax = Z.max()
         if numerical_tf is not None:
-            ie = numerical_tf.tags.index(self.tags[0])
-            ii = numerical_tf.tags.index(self.tags[1])
-            exc_axis = numerical_tf.freq_axes[ie]
-            inh_axis = numerical_tf.freq_axes[ii]
-            num_mean = np.moveaxis(numerical_tf.tf_mean, (ie, ii), (0, 1)).T  # [inh, exc]
+            ie = numerical_tf.tags.index(exc_tag)
+            ii = numerical_tf.tags.index(inh_tag)
+            exc_axis, inh_axis = numerical_tf.freq_axes[ie], numerical_tf.freq_axes[ii]
+            arr = np.moveaxis(numerical_tf.tf_mean, (ie, ii), (0, 1))  # [exc, inh, rest...]
+            if arr.ndim > 2:  # slice the remaining axes at their mid bin
+                mid = tuple(
+                    numerical_tf.tf_mean.shape[k] // 2
+                    for k in range(numerical_tf.tf_mean.ndim)
+                    if k not in (ie, ii)
+                )
+                arr = arr[(slice(None), slice(None)) + mid]
+            num_mean = arr.T  # [inh, exc]
             num_FE, num_FI = np.meshgrid(exc_axis, inh_axis)
             zmax = max(zmax, num_mean.max())
 
@@ -402,26 +450,45 @@ class AnalyticalTransferFunction:
         norm = Normalize(0, zmax)
         cell_label = self.cell_name.replace("_", " ")
 
-        fig = plt.figure(figsize=(8, 6))
+        fig = plt.figure(figsize=(7.5, 6))
         ax = fig.add_subplot(111, projection="3d")
         ax.plot_surface(
             FE, FI, Z, facecolors=cmap(norm(Z)), rstride=1, cstride=1, lw=0, alpha=0.85, shade=False
         )
         ax.plot_wireframe(FE, FI, Z, rstride=6, cstride=6, color="k", lw=0.3, alpha=0.35)
         if num_mean is not None:
-            ax.scatter(num_FE, num_FI, num_mean, c="k", s=9, depthshade=False)
-        ax.set_xlabel(f"{self.tags[0]} [Hz]")
-        ax.set_ylabel(f"{self.tags[1]} [Hz]")
-        ax.set_zlabel(f"{cell_label} [Hz]")
+            ax.scatter(
+                num_FE,
+                num_FI,
+                num_mean,
+                c="k",
+                s=10,
+                edgecolor="w",
+                linewidth=0.3,
+                depthshade=False,
+            )
+        ax.set_xlabel(f"{exc_tag} [Hz]", labelpad=6)
+        ax.set_ylabel(f"{inh_tag} [Hz]", labelpad=6)
+        ax.set_zlabel(f"{cell_label} [Hz]", labelpad=6)
         ax.set_zlim(0, zmax)
         ax.view_init(elev=18, azim=-150)
         title = f"{cell_label}   α = {self.alpha:.2f}"
+        if len(self.tags) > 2:
+            held = ", ".join(f"{t}=mid" for t in self.tags[1:ne] + self.tags[ne + 1 :])
+            title += f"  ({held})"
         if self.mse is not None:
             title += f"   RMSE = {np.sqrt(self.mse):.1f} Hz"
         ax.set_title(title)
-        cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.5, pad=0.1)
+        cb = fig.colorbar(
+            plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.55, pad=0.0, fraction=0.03
+        )
         cb.set_label(f"{cell_label} [Hz]")
-        fig.tight_layout()
+        # enlarge the 3D cube to fill the figure (tight_layout shrinks 3D axes badly)
+        try:
+            ax.set_box_aspect(None, zoom=1.3)
+        except TypeError:
+            pass
+        fig.subplots_adjust(left=0.0, right=0.98, bottom=0.03, top=0.95)
 
         if save:
             os.makedirs(output_dir, exist_ok=True)
@@ -454,7 +521,30 @@ class AnalyticalTransferFunctionFitting:
             yaml_path, tf_dict_path, cell_name
         )
         self._prepare_template()
+        self._apply_template_plv()
         self._fit = None
+
+    def _apply_template_plv(self):
+        """Mirror the numerical template's PLV onto self.params BEFORE fitting, so P
+        is optimised in the same K·plv-scaled conductance space the result evaluates
+        in. Without this the fit runs at plv=1 while the result applies K·plv, and
+        the two disagree (bad RMSE / negative R²). K-weighted mean per fused label,
+        exactly like AnalyticalTransferFunction.set_plv."""
+        plv_meta = getattr(self.numerical_tf, "plv", None) or {"use_plv": False}
+        if not plv_meta.get("use_plv"):
+            return
+        conn_plv = plv_meta.get("values", {})
+        tags = self.exc_labels + self.inh_labels
+        for tag, chan in zip(tags, self.params["exc"] + self.params["inh"]):
+            pairs = [
+                (conn_plv[t], self.conn_K.get(t, 1.0))
+                for t in self.label_tags.get(tag, [])
+                if t in conn_plv and conn_plv[t] is not None and not np.isnan(conn_plv[t])
+            ]
+            wsum = sum(w for _, w in pairs)
+            chan["plv"] = (
+                float(sum(v * w for v, w in pairs) / wsum) if (pairs and wsum > 0) else 1.0
+            )
 
     # -- SNN info ----------------------------------------------------------- #
 
@@ -463,23 +553,28 @@ class AnalyticalTransferFunctionFitting:
         from bsb import from_storage
 
         from cerebellar_models.analysis import StructureReport
+        from cerebellar_models.MFM.utils import build_models_cwd
 
-        scaffold = from_storage(scaffold_path)
-        report = StructureReport(scaffold)
-        conn_table = report.plots["connectivity_table"]
-        conn_table.update()
-        conv = {
-            ps.tag: float(np.mean(arr))
-            for ps, arr in zip(
-                scaffold.get_connectivity_sets(), conn_table.get_convergences().values()
-            )
-        }
-        spp = {
-            ps.tag: float(np.mean(arr))
-            for ps, arr in zip(
-                scaffold.get_connectivity_sets(), conn_table.get_nb_synapse_per_pair().values()
-            )
-        }
+        # load from the repo root so the config's relative component path resolves (works from
+        # any directory the script is launched from).
+        scaffold_path = os.path.abspath(scaffold_path)
+        with build_models_cwd():
+            scaffold = from_storage(scaffold_path)
+            report = StructureReport(scaffold)
+            conn_table = report.plots["connectivity_table"]
+            conn_table.update()
+            conv = {
+                ps.tag: float(np.mean(arr))
+                for ps, arr in zip(
+                    scaffold.get_connectivity_sets(), conn_table.get_convergences().values()
+                )
+            }
+            spp = {
+                ps.tag: float(np.mean(arr))
+                for ps, arr in zip(
+                    scaffold.get_connectivity_sets(), conn_table.get_nb_synapse_per_pair().values()
+                )
+            }
         return conv, spp
 
     @staticmethod
@@ -609,7 +704,9 @@ class AnalyticalTransferFunctionFitting:
 
     # -- fitting ------------------------------------------------------------ #
 
-    def fit(self, alpha=4.5, save=True, output_dir="output_analytical_TFs", verbose=True):
+    def fit(
+        self, alpha=4.5, save=True, output_dir="output_analytical_TFs", verbose=True, poly_order=2
+    ):
         """Two-step fit at a fixed gain ``alpha``. Returns an AnalyticalTransferFunction."""
         P, mse = fit_two_step(
             self.MEAN,
@@ -619,13 +716,14 @@ class AnalyticalTransferFunctionFitting:
             self.params,
             alpha,
             verbose=verbose,
+            poly_order=poly_order,
         )
         self._fit = self._make_result(alpha, P, mse)
         if save:
             self._fit.save(output_dir)
         return self._fit
 
-    def _scan_alpha(self, alphas):
+    def _scan_alpha(self, alphas, poly_order=2):
         out = [
             fit_two_step(
                 self.MEAN,
@@ -634,6 +732,7 @@ class AnalyticalTransferFunctionFitting:
                 self.w,
                 self.params,
                 a,
+                poly_order=poly_order,
             )
             for a in alphas
         ]
@@ -646,18 +745,21 @@ class AnalyticalTransferFunctionFitting:
         save=True,
         output_dir="output_analytical_TFs",
         verbose=True,
+        poly_order=2,
     ):
         """
         Coarse + fine scan of alpha followed by a joint (alpha, P) refinement.
-        Returns the optimised AnalyticalTransferFunction.
+        ``poly_order`` (1 linear / 2 second-order) sets the threshold-polynomial
+        expansion. Returns the optimised AnalyticalTransferFunction.
         """
         if alpha_coarse is None:
             alpha_coarse = np.round(np.arange(1.0, 15.001, 0.25), 2)
         if alpha_fine is None:
-            alpha_fine = np.round(np.arange(2.0, 6.001, 0.05), 2)
+            # start at 1.0: the 2nd-order fit favours lower alpha (~1.8) for MLI/BC/SC
+            alpha_fine = np.round(np.arange(1.0, 6.001, 0.05), 2)
 
-        self.scan_coarse = (alpha_coarse, self._scan_alpha(alpha_coarse)[0])
-        mse_fine, Ps = self._scan_alpha(alpha_fine)
+        self.scan_coarse = (alpha_coarse, self._scan_alpha(alpha_coarse, poly_order)[0])
+        mse_fine, Ps = self._scan_alpha(alpha_fine, poly_order)
         self.scan_fine = (alpha_fine, mse_fine)
 
         b = int(np.nanargmin(mse_fine))
@@ -709,7 +811,10 @@ class AnalyticalTransferFunctionFitting:
         mid_exc = [len(ax) // 2 for ax in self.Fe_axes[1:]]
         mid_inh = [len(ax) // 2 for ax in self.Fi_axes[1:]]
 
-        fig, ax = plt.subplots(figsize=(6, 4.5))
+        # left: numerical-vs-analytical sections; right: fit-coefficient bars
+        fig, (ax, axp) = plt.subplots(
+            1, 2, figsize=(10, 4.5), gridspec_kw={"width_ratios": [2.3, 1]}
+        )
         for j, fi0 in enumerate(fi_ax):
             col = cmap(j / max(n - 1, 1))
             sl = (slice(None), *mid_exc, j, *mid_inh)
@@ -733,6 +838,27 @@ class AnalyticalTransferFunctionFitting:
         ax.set_ylabel(f"{self.numerical_tf.cell_name.replace('_', ' ')} [Hz]")
         sm = plt.cm.ScalarMappable(cmap=cmap, norm=Normalize(fi_ax[0], fi_ax[-1]))
         fig.colorbar(sm, ax=ax, label=f"{self.inh_labels[0]} [Hz]")
+
+        # P coefficients (threshold expansion, in mV)
+        P_mV = np.asarray(self._fit.P) * 1e3
+        bar_col = _cell_cmap(self.numerical_tf.cell_name)(0.7)
+        axp.bar(range(len(P_mV)), P_mV, color=bar_col, edgecolor="k", linewidth=0.5)
+        axp.axhline(0, color="k", lw=0.6)
+        axp.set_xticks(range(len(P_mV)))
+        axp.set_xticklabels([f"P{i}" for i in range(len(P_mV))])
+        axp.set_ylabel("P [mV]")
+        axp.set_title("fit coefficients")
+        for i, v in enumerate(P_mV):
+            axp.annotate(
+                f"{v:.1f}",
+                (i, v),
+                textcoords="offset points",
+                xytext=(0, 3 if v >= 0 else -10),
+                ha="center",
+                fontsize=7,
+            )
+        for s in ("top", "right"):
+            axp.spines[s].set_visible(False)
         fig.tight_layout()
 
         if save:
@@ -742,3 +868,68 @@ class AnalyticalTransferFunctionFitting:
                 dpi=150,
             )
         return fig
+
+
+def plot_pc_zpm_fit(fitter_zp, fitter_zm, save=True, output_dir=".", mli_levels=3):
+    """Overlay the analytical-vs-numerical PC transfer functions for the two
+    microzones on one figure: Z+ (orange) and Z- (green). Left panel = GrC
+    sections at a few MLI levels (numerical diamonds + analytical lines, faint→bold
+    = low→high MLI); right panel = fit-coefficient (P) bars, Z+ vs Z-."""
+    COL = {"Z+": "#f0912b", "Z-": "#5cb85c"}  # paper orange / green
+    pairs = [("Z+", fitter_zp), ("Z-", fitter_zm)]
+
+    fig, (ax, axp) = plt.subplots(1, 2, figsize=(10, 4.5), gridspec_kw={"width_ratios": [2.3, 1]})
+    for name, ft in pairs:
+        if ft._fit is None:
+            raise RuntimeError(f"PC {name}: run optimize_alpha()/fit() first")
+        fe_ax, fi_ax = ft.Fe_axes[0], ft.Fi_axes[0]
+        fe = np.linspace(fe_ax[0], fe_ax[-1], 200)
+        c = COL[name]
+        idxs = np.unique(np.linspace(0, len(fi_ax) - 1, mli_levels).round().astype(int))
+        for k, j in enumerate(idxs):
+            a = 0.35 + 0.65 * (k / max(len(idxs) - 1, 1))
+            ax.plot(fe_ax, ft.MEAN[:, j], ls="none", marker="D", ms=4, color=c, alpha=a)
+            ax.plot(
+                fe,
+                ft._fit.evaluate(fe, fi_ax[j]),
+                color=c,
+                alpha=a,
+                label=f"PC {name}" if k == len(idxs) - 1 else None,
+            )
+    ax.set_xlabel("GrC [Hz]")
+    ax.set_ylabel("Purkinje cell [Hz]")
+    ax.set_title(
+        "PC Z+ vs Z-: analytical (lines) vs numerical (diamonds)\nfaint→bold = low→high MLI"
+    )
+    ax.legend(frameon=False)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+
+    # P coefficients side by side (mV)
+    w = 0.4
+    for i, (name, ft) in enumerate(pairs):
+        P = np.asarray(ft._fit.P) * 1e3
+        axp.bar(
+            np.arange(len(P)) + (i - 0.5) * w,
+            P,
+            w,
+            color=COL[name],
+            edgecolor="k",
+            linewidth=0.5,
+            label=f"PC {name}",
+        )
+    axp.axhline(0, color="k", lw=0.6)
+    nP = len(np.asarray(fitter_zp._fit.P))
+    axp.set_xticks(range(nP))
+    axp.set_xticklabels([f"P{i}" for i in range(nP)])
+    axp.set_ylabel("P [mV]")
+    axp.set_title("fit coefficients")
+    axp.legend(frameon=False, fontsize=8)
+    for s in ("top", "right"):
+        axp.spines[s].set_visible(False)
+    fig.tight_layout()
+
+    if save:
+        os.makedirs(output_dir, exist_ok=True)
+        fig.savefig(os.path.join(output_dir, "analyticalTF_fit_PC_Zpm.png"), dpi=150)
+    return fig

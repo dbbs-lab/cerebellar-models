@@ -1,9 +1,10 @@
 {
     "Rheobase": 0.0,
-    "fI curvature error": 0.07172598676737121,
-    "fI gap_error": 0.07462040407352916,
-    "cv_error": 0.042233139384152366,
-    "pacemaking_error": 0.04528301887041191,
-    "adaptation_index_error": 0.05410398059630449,
-    "post_stim_neg_error": 0.06666666666666667
+    "fI curvature error": 0.28648233486887986,
+    "fI gap_error": 0.0732942430703042,
+    "cv_error": 0.10639508893705282,
+    "pacemaking_error": 0.05494505494291639,
+    "adaptation_index_error": 0.026081851929144004,
+    "post_stim_neg_latency_error": 0.33473461901782275,
+    "onset_neg_gap_error": 0.16666666666666666
 }

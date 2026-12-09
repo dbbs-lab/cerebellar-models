@@ -1,0 +1,60 @@
+{
+  "gains": {
+    "mf_to_GrC": 1.9692794659064399,
+    "GoC_to_GrC": 0.8533516981902239,
+    "mf_to_GoC": 0.7654156495323595,
+    "GrC_to_GoC": 0.5012388079639025,
+    "GoC_to_GoC": 0.6367110957921582,
+    "GrC_to_MLI": 0.9806570711355022,
+    "MLI_to_MLI": 1.0706878763267473,
+    "GrC_to_PC": 1.6759325513545107,
+    "MLI_to_PC": 1.1503254413680486
+  },
+  "mode": "gains",
+  "objective": "rmse_intercepts",
+  "selection": "best-compromise",
+  "objectives": {
+    "rmse GrC": 0.16572762651986284,
+    "rmse GoC": 0.1639757778472582,
+    "rmse MLI": 0.029169858487468413,
+    "rmse PC": 0.04750614225882682,
+    "interc GrC": 0.04177370748677296,
+    "interc GoC": 0.0472634350532734,
+    "interc MLI": 0.03192024808422919,
+    "interc PC": 0.01851873443001726
+  },
+  "eval_drives": [
+    4.0,
+    8.0,
+    16.0,
+    24.0,
+    32.0,
+    40.0,
+    48.0,
+    56.0,
+    64.0,
+    72.0,
+    80.0
+  ],
+  "cell_names": {
+    "GrC": "granule_cell",
+    "GoC": "golgi_cell",
+    "MLI": "MLI",
+    "PC": "purkinje_cell_Z-"
+  },
+  "network_sizes": {
+    "Ngrc": 30420,
+    "Ngoc": 69,
+    "Nmossy": 2340,
+    "Nmli": 450,
+    "Npc": 68
+  },
+  "sim_kwargs": {
+    "order": 1,
+    "sim_len": 0.5,
+    "dt": 0.0001,
+    "T": 0.0035,
+    "w": 0.0,
+    "seed": null
+  }
+}

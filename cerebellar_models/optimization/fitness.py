@@ -17,11 +17,10 @@ def _scalar(x):
 
 def currents_above_thr(df, thr):
     """
-    Select only experiments of current injection above a given threshold.
+    Select current injections at or above the rheobase threshold (inclusive),
+    so the first firing point (onset) is kept in the feature/loss selection.
     """
-    uniq = np.sort(df["current"].unique())
-    dI = float(np.median(np.diff(uniq))) if len(uniq) > 1 else 0.0
-    return df.loc[df["current"] >= (thr + dI), "current"].values
+    return df.loc[df["current"] >= thr, "current"].values
 
 
 def _weighted_median(values, weights):
@@ -163,7 +162,16 @@ def slope_loss(targ, nest, thr, sel):
         return 1.0
 
 
-def gap_loss(targ, nest, sel, weighted=None, missing_penalty=1.0):
+def gap_loss(targ, nest, sel, weighted=None, metric="absolute", missing_penalty=1.0):
+    """f-I magnitude error.
+
+    metric controls the per-point error normalization:
+      "absolute" -> |nf-tf| / (max(tf)-min(tf))   (error vs the global rate range)
+      "relative" -> |nf-tf| / max(|tf|, f_min)     (fractional error; onset dominates)
+      "log"      -> |ln(nf) - ln(tf)|              (log-frequency error; balances low/high)
+    weighted additionally reweights points by current (see below); keep None to let
+    the metric alone shape the emphasis.
+    """
     try:
         tm = targ[targ["current"].isin(sel)][["current", "mean_frequency"]]
         nm = nest[nest["current"].isin(sel)][["current", "mean_frequency"]]
@@ -188,12 +196,17 @@ def gap_loss(targ, nest, sel, weighted=None, missing_penalty=1.0):
             return float(missing_penalty)
 
         diff = np.abs(nf - tf)
+        f_min = 1.0  # Hz floor for relative/log denominators (avoids blow-up near rheobase)
 
-        max_distance = np.max(tf) - np.min(tf)
-        if max_distance > 0:
-            err_vec = diff / max_distance
+        if metric == "absolute":
+            max_distance = np.max(tf) - np.min(tf)
+            err_vec = diff / max_distance if max_distance > 0 else np.zeros_like(diff)
+        elif metric == "relative":
+            err_vec = diff / np.maximum(np.abs(tf), f_min)
+        elif metric == "log":
+            err_vec = np.abs(np.log(np.maximum(nf, f_min)) - np.log(np.maximum(tf, f_min)))
         else:
-            err_vec = np.zeros_like(diff)
+            raise ValueError(f"gap_loss metric {metric!r} not implemented")
 
         err_vec = np.clip(err_vec, 0.0, 1.0)
 
@@ -205,6 +218,13 @@ def gap_loss(targ, nest, sel, weighted=None, missing_penalty=1.0):
 
             elif weighted == "inverse":
                 w = 1.0 / (I + 1e-9)
+
+            elif weighted == "early":
+                # Emphasise the first firing points by rank, not absolute current:
+                # robust to non-positive currents (pacemakers firing at I <= 0).
+                rank = np.empty_like(I, dtype=float)
+                rank[np.argsort(I, kind="stable")] = np.arange(I.size)
+                w = 1.0 / (rank + 1.0)
 
             elif weighted == "high":
                 I_shift = I - I.min()

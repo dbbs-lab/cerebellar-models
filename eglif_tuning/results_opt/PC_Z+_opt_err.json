@@ -1,0 +1,9 @@
+{
+    "Rheobase": 0.0,
+    "fI curvature error": 0.045210727971029284,
+    "fI gap_error": 0.04224847833867725,
+    "cv_error": 0.04443635340649509,
+    "pacemaking_error": 2.5422357821574253e-12,
+    "adaptation_index_error": 0.009431027894800924,
+    "post_stim_neg_latency_error": 0.6685568621543501
+}

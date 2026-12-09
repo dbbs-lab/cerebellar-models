@@ -28,8 +28,17 @@ neuron = [
     "bsb[neuron]~=7.0",
 ]
 
+mfm = [
+    "numpy>=1.26,<2",   # numpy 2.x breaks quantities/elephant (ndarray.ptp); keep <2
+    "scipy>=1.10",
+    "pandas>=2.0",
+    "pymoo~=0.6",
+    "joblib>=1.3",
+    "tqdm>=4.65",
+]
+
 test = [
-    "cerebellar-models[nest,neuron]",
+    "cerebellar-models[nest,neuron,mfm]",
     "bsb-test~=7.0",
     "coverage~=7.3",
 ]

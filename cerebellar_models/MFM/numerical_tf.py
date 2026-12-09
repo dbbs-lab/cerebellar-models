@@ -18,28 +18,38 @@ from matplotlib.colors import LinearSegmentedColormap
 from tqdm import tqdm
 
 from cerebellar_models.analysis import StructureReport
+from cerebellar_models.MFM.utils import build_models_cwd
 
 _WORKER_SIM_INFO = None
 
 
-def _resolve_plv_values(plv_path, conn_tags, metric="plv_mid", default=1.0):
+def _resolve_plv_values(plv_path, conn_tags, metric="plv_mid"):
     """Read ``plv.json`` and return {conn_tag: scalar} for the chosen metric.
 
-    ``metric`` is a top-level key (``plv_mid``/``plv_mean``) or a per-frequency key
-    looked up under ``plv_per_frequency``. Missing/NaN entries fall back to ``default``.
+    ``metric`` is a top-level key (``plv_mid``/``plv_mean``) or a per-frequency key looked up
+    under ``plv_per_frequency``. Raises if a connection tag is absent from plv.json or its
+    metric value is missing/NaN -- no silent fallback, so a tag mismatch is caught, not hidden.
     """
     with open(plv_path) as f:
         plv = json.load(f)
 
     def _value(entry):
-        v = (
-            entry.get(metric, np.nan)
+        return (
+            entry.get(metric)
             if metric in ("plv_mid", "plv_mean")
-            else entry.get("plv_per_frequency", {}).get(metric, np.nan)
+            else entry.get("plv_per_frequency", {}).get(metric)
         )
-        return default if v is None or np.isnan(v) else float(v)
 
-    return {tag: (_value(plv[tag]) if tag in plv else default) for tag in conn_tags}
+    missing = [t for t in conn_tags if t not in plv]
+    if missing:
+        raise KeyError(
+            f"connection tags absent from {plv_path}: {missing}. " f"available: {sorted(plv)}"
+        )
+    values = {t: _value(plv[t]) for t in conn_tags}
+    bad = [t for t, v in values.items() if v is None or np.isnan(v)]
+    if bad:
+        raise ValueError(f"{plv_path}: metric {metric!r} missing/NaN for {bad}")
+    return {t: float(v) for t, v in values.items()}
 
 
 def _connect_neuron(neuron, sim_info, rates_dict, rng):
@@ -150,7 +160,7 @@ class NumericalTransferFunction:
         "granule_cell": [0.7, 0.15, 0.15, 1.0],
         "golgi_cell": [0, 0.45, 0.7, 1.0],
         "purkinje_cell": [0.275, 0.800, 0.275, 1.0],
-        "purkinje_cell_Z+": [0.275, 0.800, 0.275, 1.0],
+        "purkinje_cell_Z+": [0.9412, 0.5686, 0.1686, 1.0],  # paper orange #f0912b
         "purkinje_cell_Z-": [0.275, 0.800, 0.275, 1.0],
         "basket_cell": [1, 0.647, 0, 1.0],
         "stellate_cell": [1, 0.84, 0, 1.0],
@@ -229,17 +239,17 @@ class NumericalTransferFunction:
         else:
             print("PLV     : off")
 
-    def plot_tf(self, save=True, n_slices=5):
+    def plot_tf(self, save=True, n_slices=5, output_dir="figs"):
         if len(self.tags) == 2:
-            return self._plot_tf_2d(save)
+            return self._plot_tf_2d(save, output_dir)
         else:
-            return self._plot_tf_3d_scatter(save)
+            return self._plot_tf_3d_scatter(save, output_dir)
 
     def _cell_cmap(self):
         color = self._CELL_COLORS.get(self.cell_name, [0, 0, 0, 1.0])
         return LinearSegmentedColormap.from_list(self.cell_name, [(1, 1, 1, 1), color])
 
-    def _plot_tf_2d(self, save):
+    def _plot_tf_2d(self, save, output_dir="figs"):
         labels = self.tags
         extent = [
             self.freq_axes[0][0],
@@ -268,8 +278,9 @@ class NumericalTransferFunction:
         fig2.tight_layout()
 
         if save:
-            fig1.savefig(f"TF_{self.cell_name}.png", dpi=150)
-            fig2.savefig(f"TF_std_{self.cell_name}.png", dpi=150)
+            os.makedirs(output_dir, exist_ok=True)
+            fig1.savefig(os.path.join(output_dir, f"TF_{self.cell_name}.png"), dpi=150)
+            fig2.savefig(os.path.join(output_dir, f"TF_std_{self.cell_name}.png"), dpi=150)
 
         return fig1, fig2
 
@@ -316,21 +327,77 @@ class NumericalTransferFunction:
 
         return fig
 
-    def _plot_tf_3d_scatter(self, save):
+    def _plot_tf_3d_scatter(self, save, output_dir="figs"):
         cell_label = self.cell_name.replace("_", " ")
+        if save:
+            os.makedirs(output_dir, exist_ok=True)
         fig_mean = self._make_3d_scatter(
             self.tf_mean,
             self._cell_cmap(),
             f"{cell_label} [Hz]",
-            f"TF_{self.cell_name}.png" if save else None,
+            os.path.join(output_dir, f"TF_{self.cell_name}.png") if save else None,
         )
         fig_std = self._make_3d_scatter(
             self.tf_std,
             self._cell_cmap(),
             f"{cell_label} std [Hz]",
-            f"TF_std_{self.cell_name}.png" if save else None,
+            os.path.join(output_dir, f"TF_std_{self.cell_name}.png") if save else None,
         )
         return fig_mean, fig_std
+
+    @staticmethod
+    def plot_difference(cell_a, cell_b, output_dir="output_TFs", save=True, save_dir="figs"):
+        """Heatmap of the numerical-TF mean-rate difference (cell_a − cell_b).
+
+        Both templates must share identical tags and frequency axes (true for
+        purkinje_cell_Z+ vs purkinje_cell_Z-). Saves TF_diff_{a}_vs_{b}.png.
+        """
+        a = NumericalTransferFunction.load(cell_a, output_dir)
+        b = NumericalTransferFunction.load(cell_b, output_dir)
+        if a.tags != b.tags:
+            raise ValueError(f"tag mismatch: {a.tags} vs {b.tags}")
+        for t, ax_a, ax_b in zip(a.tags, a.freq_axes, b.freq_axes):
+            if not np.allclose(ax_a, ax_b):
+                raise ValueError(f"freq-axis mismatch for '{t}'")
+        if len(a.tags) != 2:
+            raise NotImplementedError("plot_difference supports 2-input (2D) TFs only")
+
+        diff = np.asarray(a.tf_mean) - np.asarray(b.tf_mean)
+        vmax = float(np.nanmax(np.abs(diff))) or 1.0
+        extent = [a.freq_axes[0][0], a.freq_axes[0][-1], a.freq_axes[1][0], a.freq_axes[1][-1]]
+
+        fig, ax = plt.subplots(figsize=(5.6, 4.4))
+        im = ax.imshow(
+            diff.T,
+            origin="lower",
+            aspect="auto",
+            extent=extent,
+            cmap="RdBu_r",
+            vmin=-vmax,
+            vmax=vmax,
+        )
+        ax.set_xlabel(f"{a.tags[0]} [Hz]")
+        ax.set_ylabel(f"{a.tags[1]} [Hz]")
+        # compact labels so the title doesn't overflow the figure width
+        _short = lambda n: (
+            n.replace("purkinje_cell", "PC")
+            .replace("granule_cell", "GrC")
+            .replace("golgi_cell", "GoC")
+            .replace("basket_cell", "BC")
+            .replace("stellate_cell", "SC")
+        )
+        ax.set_title(
+            f"{_short(cell_a)} − {_short(cell_b)}\n" f"(mean rate, max |Δ|={vmax:.1f} Hz)",
+            fontsize=10,
+        )
+        fig.colorbar(im, ax=ax, label="Δ firing rate [Hz]")
+        fig.tight_layout()
+        if save:
+            os.makedirs(save_dir, exist_ok=True)
+            out = os.path.join(save_dir, f"TF_diff_{cell_a}_vs_{cell_b}.png")
+            fig.savefig(out, dpi=150)
+            print(f"TF difference saved → {out}")
+        return fig
 
 
 class NumericalTransferFunctionSimulator:
@@ -358,6 +425,7 @@ class NumericalTransferFunctionSimulator:
         use_plv=False,
         plv_path=None,
         plv_metric="plv_mid",
+        plv_overrides=None,
     ):
         self.n_points = n_points
         self.n_reps = n_reps
@@ -373,28 +441,35 @@ class NumericalTransferFunctionSimulator:
         self.use_plv = use_plv
         self.plv_path = plv_path
         self.plv_metric = plv_metric
+        # optional {conn_tag: value} to override specific resolved PLVs (e.g. use a
+        # less-detrended value for driven, non-autorhythmic presynaptic populations)
+        self.plv_overrides = dict(plv_overrides) if plv_overrides else {}
 
         self._tf = None
 
-        scaffold = from_storage(scaffold_path)
-        report = StructureReport(scaffold)
-        conn_table = report.plots["connectivity_table"]
-        conn_table.update()
+        # bsb resolves the config's component path (build_models.py) against the cwd, so load
+        # the scaffold from the repo root -- works whatever directory the script runs from.
+        scaffold_path = os.path.abspath(scaffold_path)
+        with build_models_cwd():
+            scaffold = from_storage(scaffold_path)
+            report = StructureReport(scaffold)
+            conn_table = report.plots["connectivity_table"]
+            conn_table.update()
 
-        self._convergences = {
-            ps.tag: (np.mean(conv_arr), np.std(conv_arr))
-            for ps, conv_arr in zip(
-                scaffold.get_connectivity_sets(),
-                conn_table.get_convergences().values(),
-            )
-        }
-        self._synapses_per_pair = {
-            ps.tag: np.mean(syn_arr)
-            for ps, syn_arr in zip(
-                scaffold.get_connectivity_sets(),
-                conn_table.get_nb_synapse_per_pair().values(),
-            )
-        }
+            self._convergences = {
+                ps.tag: (np.mean(conv_arr), np.std(conv_arr))
+                for ps, conv_arr in zip(
+                    scaffold.get_connectivity_sets(),
+                    conn_table.get_convergences().values(),
+                )
+            }
+            self._synapses_per_pair = {
+                ps.tag: np.mean(syn_arr)
+                for ps, syn_arr in zip(
+                    scaffold.get_connectivity_sets(),
+                    conn_table.get_nb_synapse_per_pair().values(),
+                )
+            }
 
         self.cell_name = cell_name
         self.sim_info = self._build_sim_info(yaml_path, tf_dict_path, cell_name)
@@ -455,6 +530,7 @@ class NumericalTransferFunctionSimulator:
             # mirroring the analytical mean muGe = Q·(K·plv)·Te·f. Downstream n_syn is
             # drawn from this scaled convergence.
             values = _resolve_plv_values(self.plv_path, list(connections), self.plv_metric)
+            values.update({t: v for t, v in self.plv_overrides.items() if t in values})
             for conn_tag, info in connections.items():
                 plv = values[conn_tag]
                 info["plv"] = plv

@@ -1,0 +1,9 @@
+{
+  "scaffold": "../mouse_cerebellum.hdf5",
+  "tf_dict": "../TF_dict.json",
+  "circuit": {
+    "Z-": "../circuit_Z-.yaml",
+    "Z+": "../circuit_Z+.yaml"
+  },
+  "snn_dir": "1_snn_simulations/snn_sims_mfm_{mz}"
+}

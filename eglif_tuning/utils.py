@@ -1,8 +1,12 @@
 import json
+import logging
 import os
 import pickle
+import random
+import warnings
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from cerebellar_models.optimization.features import (
     multicomp_features,
@@ -10,15 +14,59 @@ from cerebellar_models.optimization.features import (
 )
 from cerebellar_models.optimization.fitness import *
 from cerebellar_models.optimization.fitness import _scalar
+from cerebellar_models.optimization.optimizer import _apply_constraints
 from cerebellar_models.optimization.utils import _suppress_output
 
 dict_colors = {
     "BC": [1, 0.647, 0, 1.0],
     "SC": [1, 0.84, 0, 1.0],
     "PC": [0.275, 0.800, 0.275, 1.0],
+    "PC_Z+": [0.275, 0.800, 0.275, 1.0],
+    "PC_Z-": [0.110, 0.420, 0.180, 1.0],
     "GoC": [0, 0.45, 0.7, 1.0],
     "GrC": [0.7, 0.15, 0.15, 1.0],
 }
+
+
+# ---------------------------------------------------------------------------
+# Optimization: bound/init helpers and subthreshold-stability constraints
+# (shared by the eglif single-cell optimizers)
+# ---------------------------------------------------------------------------
+
+
+def constrain_bounds(ind, ctx):
+    bounds = ctx["bounds"]
+    for pos, (a, b) in bounds.items():
+        x = float(ind[pos]) if np.isfinite(ind[pos]) else (a + b) / 2.0
+        if a > b:
+            a, b = b, a
+        ind[pos] = min(max(x, a), b)
+    return ind
+
+
+def random_init(optimizer):
+    ind = [random.uniform(*optimizer.bounds[p]) for p in optimizer.opt_params]
+    ind = _apply_constraints(ind, optimizer.constraints)
+    return ind
+
+
+def oscillatory_constrain(ind, ctx):
+    # complex eigenvalues (Delta < 0): k_adap > (C_m/4)*(k_2 + 1/tau_m)^2.
+    # with k_2 >= 1/tau_m this gives damped oscillations for k_2 > 1/tau_m and
+    # sustained (center) oscillations at k_2 = 1/tau_m.
+    inv = 1.0 / ctx["tau_m"]
+    kad_low = (ctx["C_m"] / 4.0) * (ind[ctx["idx_k2"]] + inv) ** 2
+    if ind[ctx["idx_kadap"]] < kad_low:
+        ind[ctx["idx_kadap"]] = kad_low
+    return ind
+
+
+def stability_constrain(ind, ctx):
+    # asymptotic stability only (det > 0): k_adap > (C_m/tau_m) * k_2.
+    kad_low = (ctx["C_m"] / ctx["tau_m"]) * ind[ctx["idx_k2"]]
+    if ind[ctx["idx_kadap"]] < kad_low:
+        ind[ctx["idx_kadap"]] = kad_low
+    return ind
 
 
 def save_outputs(cell_name, cell_params_best, error_dict, out_dir="./results_opt"):
@@ -29,17 +77,38 @@ def save_outputs(cell_name, cell_params_best, error_dict, out_dir="./results_opt
         json.dump(error_dict, f, indent=4)
 
 
-def load_best_record(pkl_path: str) -> dict:
-    records = []
+def load_archive(pkl_path: str) -> dict:
     with open(pkl_path, "rb") as f:
-        while True:
-            try:
-                records.append(pickle.load(f))
-            except EOFError:
-                break
-    if len(records) == 0:
-        raise RuntimeError(f"Empty best_history file: {pkl_path}")
-    return records[-1]
+        archive = pickle.load(f)
+    if not archive.get("members"):
+        raise RuntimeError(f"Empty archive file: {pkl_path}")
+    return archive
+
+
+def select_from_archive(
+    archive: dict, criterion: str = "compromise", weights=None, rho: float = 1e-4
+):
+    """Pick one solution from a saved archive.
+
+    criterion: "compromise" (augmented ASF, raw objectives) or "sum".
+    weights: None, a list aligned to archive["objectives"], or a dict {objective: weight}.
+    A smaller weight prioritises that objective (forces it lower). Returns
+    (params_list, fitness_tuple, index) with params in archive["opt_params"] order.
+    """
+    members = archive["members"]
+    F = np.array([m["fitness"] for m in members], dtype=float)
+    if criterion == "sum":
+        i = int(F.sum(axis=1).argmin())
+    else:
+        if isinstance(weights, dict):
+            w = np.array([weights.get(n, 1.0) for n in archive["objectives"]], dtype=float)
+        elif weights is None:
+            w = np.ones(F.shape[1])
+        else:
+            w = np.asarray(weights, dtype=float)
+        asf = np.max(F / (w + 1e-12), axis=1) + rho * np.sum(F / (w + 1e-12), axis=1)
+        i = int(asf.argmin())
+    return members[i]["params"], tuple(members[i]["fitness"]), i
 
 
 def load_cell_params_from_json(cell_name: str, in_dir: str = "./results_opt") -> dict:
@@ -273,7 +342,6 @@ def plot_results(
 
     fig.subplots_adjust(top=0.98, bottom=0.06)
     fig.savefig(f"{output_dir}/best_exp.png", dpi=700, bbox_inches="tight")
-    fig.savefig(f"{output_dir}/best_exp.pdf", dpi=700, bbox_inches="tight")
     plt.close(fig)
 
     # -------- f-I curve --------
@@ -320,13 +388,77 @@ def plot_results(
     ax.spines["bottom"].set_linewidth(1)
 
     ax.tick_params(axis="x", which="major", labelsize=10, length=4, width=1)
-    ax.set_ylim(-2, 200)
+    ax.set_ylim(-2, max(nest_freqs) + 20.0)
     # ax.tick_params(axis="y", which="major", labelsize=0, length=0)
     # ax.set_yticks([])
 
     fig.tight_layout()
     fig.savefig(f"{output_dir}/best_fi.png", dpi=700, bbox_inches="tight")
-    fig.savefig(f"{output_dir}/best_fi.pdf", dpi=700, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_spike_raster(multicomp_feat, results, data_folder, protocol, cell_name, output_dir="."):
+    """Spike-train raster: target (multicomp Vm threshold-crossings) vs best EGLIF
+    (NEST), one pair of event rows per injected current step."""
+    import re
+
+    os.makedirs(output_dir, exist_ok=True)
+    col = dict_colors[cell_name]
+    thr = float(protocol.get("threshold", 0.0))
+
+    # target spikes = upward threshold-crossings over the FULL trace (pacemaker
+    # fires throughout, not only in the stim window)
+    tsp_by_cur = {}
+    for f in os.listdir(data_folder):
+        if not f.endswith(".txt"):
+            continue
+        mo = re.search(r"inj(-?\d+(?:\.\d+)?)", f)
+        if not mo:
+            continue
+        d = np.loadtxt(os.path.join(data_folder, f))
+        t, v = d[:, 0], d[:, 1]
+        idx = np.where((v[:-1] < thr) & (v[1:] >= thr))[0]
+        tsp_by_cur[float(mo.group(1))] = t[idx]
+
+    currents = multicomp_feat["current"].values
+    n = len(currents)
+    fig, ax = plt.subplots(figsize=(11, 0.6 * n + 1.2))
+    ax.axvspan(protocol["start_stim"], protocol["end_stim"], color="0.90", zorder=0)
+    for i, Iamp in enumerate(currents):
+        nsp = np.asarray(results[Iamp]["spikes"], dtype=float)
+        tsp = tsp_by_cur.get(float(Iamp), np.array([]))
+        ax.eventplot(tsp, lineoffsets=i + 0.20, linelengths=0.34, colors="0.45", linewidths=0.7)
+        ax.eventplot(nsp, lineoffsets=i - 0.20, linelengths=0.34, colors=col, linewidths=0.7)
+
+    ax.set_yticks(range(n))
+    ax.set_yticklabels([f"{float(c):g} pA" for c in currents], fontsize=8)
+    ax.set_ylim(-0.6, n - 0.4)
+    ax.set_xlim(0, protocol["duration"])
+    ax.set_xlabel("Time [ms]")
+    ax.set_ylabel("Injected current")
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+
+    handles = [
+        plt.Line2D([0], [0], color="0.45", lw=1.4, label="target (multicomp.)"),
+        plt.Line2D([0], [0], color=col, lw=1.4, label="EGLIF best (NEST)"),
+    ]
+    ax.legend(
+        handles=handles,
+        frameon=True,
+        framealpha=0.9,
+        edgecolor="0.8",
+        fontsize=8.5,
+        loc="center",
+        bbox_to_anchor=(0.27, 0.22),
+    )
+    ax.set_title(
+        f"{cell_name}: spike-train raster — target vs best EGLIF, per current step",
+        fontsize=11,
+        fontweight="bold",
+        pad=10,
+    )
+    fig.savefig(f"{output_dir}/best_raster.png", dpi=250, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -365,5 +497,4 @@ def plot_error_bar(error_dict, cell_name, out_fig_dir):
 
     fig.tight_layout()
     fig.savefig(os.path.join(out_fig_dir, f"{cell_name}_errors.png"), dpi=700, bbox_inches="tight")
-    fig.savefig(os.path.join(out_fig_dir, f"{cell_name}_errors.pdf"), dpi=700, bbox_inches="tight")
     plt.close(fig)

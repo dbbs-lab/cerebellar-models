@@ -18,3 +18,4 @@ Subpackages
    cerebellar_models.connectome
    cerebellar_models.placement
    cerebellar_models.analysis
+   cerebellar_models.MFM

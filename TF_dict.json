@@ -4,11 +4,17 @@
     "connections": {
       "glomerulus_to_granule": {
         "label": "mf",
-        "rate_range": [4, 80]
+        "rate_range": [
+          4,
+          80
+        ]
       },
       "golgi_to_glomerulus": {
         "label": "GoC",
-        "rate_range": [4, 60]
+        "rate_range": [
+          12,
+          56
+        ]
       }
     }
   },
@@ -17,75 +23,102 @@
     "connections": {
       "glomerulus_to_golgi": {
         "label": "mf",
-        "rate_range": [4, 80]
+        "rate_range": [
+          4,
+          80
+        ]
       },
-      "ascending_axon_to_golgi":{
+      "ascending_axon_to_golgi": {
         "label": "GrC",
-        "rate_range": [4,50]
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "parallel_fiber_to_golgi":{
+      "parallel_fiber_to_golgi": {
         "label": "GrC",
-        "rate_range": [4,50]
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "golgi_to_golgi":{
+      "golgi_to_golgi": {
         "label": "GoC",
-        "rate_range": [4, 70]
+        "rate_range": [
+          12,
+          56
+        ]
       }
     }
   },
   "purkinje_cell": {
     "connections": {
-      "ascending_axon_to_purkinje":
-        {
-          "label": "GrC",
-          "rate_range": [4,40]
-        },
-      "parallel_fiber_to_purkinje":
-      {
+      "ascending_axon_to_purkinje": {
         "label": "GrC",
-        "rate_range": [4, 40]
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "basket_to_purkinje":
-      {
-        "label": "MLI",
-        "rate_range": [4, 200]
+      "parallel_fiber_to_purkinje": {
+        "label": "GrC",
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "stellate_to_purkinje":
-      {
+      "basket_to_purkinje": {
         "label": "MLI",
-        "rate_range": [4, 200]
+        "rate_range": [
+          19,
+          113
+        ]
+      },
+      "stellate_to_purkinje": {
+        "label": "MLI",
+        "rate_range": [
+          19,
+          113
+        ]
       }
     }
   },
   "basket_cell": {
     "label": "BC",
     "connections": {
-      "parallel_fiber_to_basket":
-      {
+      "parallel_fiber_to_basket": {
         "label": "GrC",
-        "rate_range": [4,50]
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "basket_to_basket":
-      {
+      "basket_to_basket": {
         "label": "MLI",
-        "rate_range": [4, 120]
+        "rate_range": [
+          19,
+          113
+        ]
       }
     }
   },
   "stellate_cell": {
     "label": "SC",
     "connections": {
-      "parallel_fiber_to_stellate":
-      {
+      "parallel_fiber_to_stellate": {
         "label": "GrC",
-        "rate_range": [4,50]
+        "rate_range": [
+          3,
+          39
+        ]
       },
-      "stellate_to_stellate":
-      {
+      "stellate_to_stellate": {
         "label": "MLI",
-        "rate_range": [4,120]
+        "rate_range": [
+          19,
+          113
+        ]
       }
     }
   }
 }
-

@@ -1,7 +1,10 @@
+import inspect
+import json
 import multiprocessing as mp
 import os
 import random
 from copy import deepcopy
+from datetime import datetime
 
 import numpy as np
 from deap import algorithms, base, creator, tools
@@ -184,6 +187,7 @@ class Optimizer(object):
         self.model_params = model_params
         self.opt_params = opt_params
         self.fitness = fitness
+        self.fitness_params = {}
         self.init_params_fn = init_params_fn
         self.evaluate_fn = evaluate_fn
         self.archive = archive
@@ -192,20 +196,33 @@ class Optimizer(object):
         self.POP_SIZE = 400
         self.NO_IMPROVE_PATIENCE = 15
         self.N_GEN = 120
+        # Early-stop criteria (N_GEN stays the hard fallback cap).
+        self.EARLY_STOP = True
+        self.ES_MIN_GEN = 30  # never stop before this generation
+        self.ES_WINDOW = 40  # look-back window for the archive-HV plateau test
+        self.ES_TOL = 1e-3  # min relative archive-HV gain over the window
+        self.TARGET_FITNESS = 0.05  # stop when an archived sol has every objective <=
+
         self.ETA_CROSSOVER = 10.0
         self.ETA_MUTATION = 20.0
         self.CROSSOVER_PB = 0.6
         self.MUTATION_PB = 0.4
-        self.BEST_HISTORY_FILE = "best_history.pkl"
+        self.INDPB = 0.12  # per-gene mutation probability
+        self.NSGA3_P = 3  # das-dennis divisions -> C(p+M-1, M-1) reference points
+        self.ref_points = None  # NSGA-III reference directions, built in set_optimizer
+        self.SEED = 42  # seeds random + numpy for a reproducible run; None disables
+        self.ARCHIVE_FILE = "archive.pkl"
         self.print_evolution = False
         self._fit_names = list(self.fitness.keys())
         self._fit_hist = {name: [] for name in self._fit_names}
         self._hv_hist = []
+        self._hv_hist_archive = []
         self.knee_weights = np.array(
             knee_weights if knee_weights is not None else np.ones(len(fitness)), dtype=float
         )
         self.output_path = None
         self.return_pareto = False
+        self.select_from_archive = False
         self.FI_SNAPSHOT_INTERVAL = 10
 
     def _extract_multicomp_features(self):
@@ -318,9 +335,10 @@ class Optimizer(object):
             ind2[j] = p2[j]
         return ind1, ind2
 
-    def constrained_mutate(self, ind, indpb=0.12):
+    def constrained_mutate(self, ind, indpb=None):
         n = len(ind)
         assert n == len(self.opt_params)
+        indpb = self.INDPB if indpb is None else indpb
         lower_bounds = [self.bounds[name][0] for name in self.opt_params]
         upper_bounds = [self.bounds[name][1] for name in self.opt_params]
         p = list(ind)
@@ -339,7 +357,8 @@ class Optimizer(object):
         arch_feas = [a for a in self.archive.items if self.archive._is_feasible(a.fitness.values)]
         tot_feas = feas + arch_feas
         if len(tot_feas) >= k:
-            return tools.selNSGA2(tot_feas, k)
+            # many-objective environmental selection via reference directions
+            return tools.selNSGA3(tot_feas, k, self.ref_points)
 
         def _evaluate_violation(ind):
             return sum(
@@ -356,7 +375,7 @@ class Optimizer(object):
     def add_constraint(self, constraint: Constraint):
         self.constraints.append(constraint)
 
-    def pick_knee(self, front, rho=1e-4):
+    def pick_compromise(self, front, rho=1e-4):
         F = np.array([ind.fitness.values for ind in front], dtype=float)
         w = self.knee_weights
         asf = np.max(F / (w + 1e-12), axis=1) + rho * np.sum(F / (w + 1e-12), axis=1)
@@ -386,20 +405,41 @@ class Optimizer(object):
         for i, name in enumerate(self._fit_names):
             self._fit_hist[name].append(float(means[i]))
 
-    def log_hypervolume(self, pareto_front):
-        """Compute and store hypervolume of the Pareto front.
+    def _hypervolume(self, items):
+        if not items:
+            return float("nan")
+        import moocore
 
-        Reference point is [1.0] * n_obj (worst possible for all objectives).
-        HV increases as the front improves in convergence or diversity.
-        """
+        ref = np.array([1.0 + 1e-6] * len(self._fit_names), dtype=float)
+        pts = np.array([[max(0.0, v) for v in ind.fitness.values] for ind in items], dtype=float)
+        return float(moocore.hypervolume(pts, ref=ref))
+
+    def log_hypervolume(self, pareto_front, archive_items=None):
         try:
-            ref = [1.0 + 1e-6] * len(self._fit_names)
-            pts = [list(ind.fitness.values) for ind in pareto_front]
-            pts = [[max(0.0, v) for v in p] for p in pts]
-            hv = tools.hypervolume(pts, ref)
-            self._hv_hist.append(float(hv))
+            self._hv_hist.append(self._hypervolume(pareto_front))
         except Exception:
             self._hv_hist.append(float("nan"))
+        try:
+            self._hv_hist_archive.append(self._hypervolume(list(archive_items or [])))
+        except Exception:
+            self._hv_hist_archive.append(float("nan"))
+
+    def plot_hypervolume(self, fname="hypervolume_history.png"):
+        import matplotlib.pyplot as plt
+
+        gens = np.arange(1, len(self._hv_hist) + 1, dtype=int)
+        fig, ax = plt.subplots()
+        ax.plot(gens, self._hv_hist, "-o", ms=3, label="population front")
+        if any(np.isfinite(self._hv_hist_archive)):
+            ax.plot(gens, self._hv_hist_archive, "-s", ms=3, label="cumulative archive")
+        ax.set_xlabel("Generation")
+        ax.set_ylabel("Hypervolume")
+        ax.set_title("Hypervolume per generation")
+        ax.legend(fontsize=8)
+        fig.tight_layout()
+        out = os.path.join(self.output_path, fname) if self.output_path else fname
+        plt.savefig(out, dpi=100)
+        plt.close()
 
     def plot_fitness_history(self, fname="fitness_history.png"):
         from itertools import cycle
@@ -427,22 +467,94 @@ class Optimizer(object):
             plt.savefig(fname, dpi=100)
         plt.close()
 
-    def log_best(self, gen, ind, reset=False):
+    def save_archive(self, members):
         import pickle
 
         if getattr(self, "output_path", None):
-            path = os.path.join(self.output_path, "best_history.pkl")
+            path = os.path.join(self.output_path, "archive.pkl")
         else:
-            path = getattr(self, "BEST_HISTORY_FILE", "best_history.pkl")
-        mode = "wb" if reset or (not os.path.exists(path)) else "ab"
-
-        rec = {
-            "gen": int(gen),
-            "params": list(ind),
-            "fitness": tuple(ind.fitness.values),
+            path = getattr(self, "ARCHIVE_FILE", "archive.pkl")
+        data = {
+            "opt_params": list(self.opt_params),
+            "objectives": list(self._fit_names),
+            "members": [
+                {"params": list(ind), "fitness": tuple(ind.fitness.values)} for ind in members
+            ],
         }
-        with open(path, mode) as f:
-            pickle.dump(rec, f)
+        with open(path, "wb") as f:
+            pickle.dump(data, f)
+
+    def _nondefault_fitness_params(self):
+        out = {}
+        for fn, kwargs in (self.fitness_params or {}).items():
+            if callable(fn):
+                name = fn.__name__
+                defaults = {
+                    p: v.default
+                    for p, v in inspect.signature(fn).parameters.items()
+                    if v.default is not inspect.Parameter.empty
+                }
+                diff = {k: v for k, v in kwargs.items() if defaults.get(k) != v}
+            else:
+                name, diff = str(fn), dict(kwargs)
+            if diff:
+                out[name] = diff
+        return out
+
+    def save_run_metadata(self, best=None, best_fitness=None, fname="run_metadata.json"):
+        """Write run metadata to ``<output>/run_metadata.json``.
+
+        Called at the START of ``optimize()`` with ``best=None`` to persist the run
+        configuration (objectives + their weights, bounds, settings, constraints) before
+        any generation runs, and again at the END with the selected best + the whole
+        archive.
+        """
+        meta = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "status": "completed" if best is not None else "running",
+            "opt_params": list(self.opt_params),
+            "objectives": {n: float(w) for n, w in self.fitness.items()},
+            "fitness_params": self._nondefault_fitness_params(),
+            "bounds": {
+                p: [float(self.bounds[p][0]), float(self.bounds[p][1])] for p in self.opt_params
+            },
+            "settings": {
+                "SEED": self.SEED,
+                "POP_SIZE": self.POP_SIZE,
+                "N_GEN": self.N_GEN,
+                "CROSSOVER_PB": self.CROSSOVER_PB,
+                "MUTATION_PB": self.MUTATION_PB,
+                "INDPB": self.INDPB,
+                "ETA_CROSSOVER": self.ETA_CROSSOVER,
+                "ETA_MUTATION": self.ETA_MUTATION,
+                "NSGA3_P": self.NSGA3_P,
+                "TARGET_FITNESS": self.TARGET_FITNESS,
+            },
+            "constraints": [c.name for c in self.constraints],
+        }
+
+        best_params = best_fit = None
+        if best is not None:
+            best_params = {p: float(v) for p, v in zip(self.opt_params, best)}
+            best_fit = {n: float(f) for n, f in zip(self._fit_names, best_fitness)}
+            meta["best"] = {
+                "params": best_params,
+                "fitness": best_fit,
+                "max_objective": max(best_fit.values()) if best_fit else None,
+            }
+            meta["archive"] = [
+                {
+                    "params": {p: float(v) for p, v in zip(self.opt_params, ind)},
+                    "fitness": {n: float(f) for n, f in zip(self._fit_names, ind.fitness.values)},
+                }
+                for ind in (getattr(self.archive, "items", None) or [])
+            ]
+
+        meta_path = os.path.join(self.output_path, fname) if self.output_path else fname
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2)
+
+        return meta_path
 
     def plot_fI_snapshot(
         self, snapshots, fname="fI_snapshots.png", use_global=False, print_params=True
@@ -544,27 +656,8 @@ class Optimizer(object):
             print("\n".join(msg))
 
     def plot_pareto_evolution(self, pareto_snapshots, fname="pareto_evolution.png"):
-        """Radar chart (knee evolution) + parallel coordinates (full Pareto front).
-
-        pareto_snapshots: list of (gen, front_fit, knee_fit)
-          front_fit : np.array (n_front, n_obj) — fitness of all Pareto front members
-          knee_fit  : np.array (n_obj,)         — fitness of the knee solution
-
-        How to read
-        -----------
-        Radar  — each spoke = one objective (centre=0 perfect, edge=1 worst).
-                 Each polygon = knee at one generation snapshot.
-                 Polygon shrinks toward centre as optimisation converges.
-                 Spokes that stop shrinking = stuck objectives.
-
-        Parallel coordinates — each vertical axis = one objective (0 bottom,
-                 1 top). Each line = one Pareto front individual; colour maps
-                 generation (dark=early, bright=late).
-                 Crossing lines between two axes → trade-off between them.
-                 Parallel lines → compatible objectives (improve together).
-                 Lines bunched at bottom of an axis → that objective solved.
-                 Lines spread top-to-bottom → main source of diversity.
-                 Thick dashed line = current knee.
+        """
+        Radar chart (knee evolution) + parallel coordinates (full Pareto front).
         """
         import matplotlib.cm as cm
         import matplotlib.pyplot as plt
@@ -704,6 +797,15 @@ class Optimizer(object):
         creator.create("Fitness", base.Fitness, weights=weights)
         creator.create("Individual", list, fitness=creator.Fitness)
 
+        # das-dennis reference directions for the NSGA-III environmental selection,
+        # one set per objective count; rebuilt here so a changed NSGA3_P takes effect
+        self.ref_points = tools.uniform_reference_points(nobj=len(weights), p=self.NSGA3_P)
+        if self.print_evolution:
+            print(
+                f"NSGA-III: {len(self.ref_points)} reference points "
+                f"(M={len(weights)}, p={self.NSGA3_P}); POP_SIZE={self.POP_SIZE}"
+            )
+
         toolbox = base.Toolbox()
         pool = self._set_parallel()
         toolbox.register("map", pool.map)
@@ -724,15 +826,43 @@ class Optimizer(object):
         toolbox.mutate = MutateDecorator(repair, toolbox.mutate)
         return toolbox
 
+    def _should_stop(self, gen):
+        """Return a reason string if a termination criterion is met, else None."""
+        if not self.EARLY_STOP or (gen + 1) < self.ES_MIN_GEN:
+            return None
+
+        # (1) Success: a fully satisfactory feasible solution already exists.
+        if self.TARGET_FITNESS is not None and getattr(self.archive, "items", None):
+            if any(max(a.fitness.values) <= self.TARGET_FITNESS for a in self.archive.items):
+                return f"target fitness reached (all objectives <= {self.TARGET_FITNESS:g})"
+
+        # (2) Convergence: cumulative-archive hypervolume has plateaued.
+        hv = [v for v in self._hv_hist_archive if np.isfinite(v)]
+        if len(hv) >= self.ES_WINDOW + 1:
+            past, now = hv[-1 - self.ES_WINDOW], hv[-1]
+            rel = (now - past) / max(abs(past), 1e-12)
+            if rel < self.ES_TOL:
+                return (
+                    f"archive hypervolume plateau "
+                    f"(rel. gain {rel:.2g} < {self.ES_TOL:g} over {self.ES_WINDOW} gens)"
+                )
+        return None
+
     def optimize(self):
+        # seed the GA RNGs (DEAP variation/selection use random; jitter/init use both) so
+        # the whole evolution is reproducible. Evaluation is deterministic (current-clamp
+        # F-I, no stochastic drive), so main-process seeding is enough.
+        if self.SEED is not None:
+            random.seed(self.SEED)
+            np.random.seed(self.SEED)
         toolbox = self.set_optimizer()
+        self.save_run_metadata()
         pop = [creator.Individual(toolbox.initialize_params()) for _ in range(self.POP_SIZE)]
         for ind, fit in zip(pop, toolbox.map(toolbox.evaluate, pop)):
             fit = np.nan_to_num(np.array(fit, dtype=float), nan=1.0, posinf=1.0, neginf=1.0)
             ind.fitness.values = tuple(fit)
 
-        best_individual, best_fitness, best_knee_score = None, np.inf, np.inf
-        best_history = []
+        best_individual, best_fitness, best_compromise_score = None, np.inf, np.inf
         snapshots = []
         pareto_front_snapshots = []
         best_gen = []
@@ -767,18 +897,16 @@ class Optimizer(object):
                 self.plot_fitness_history()
 
             pareto_front = tools.sortNondominated(pop, k=len(pop), first_front_only=True)[0]
-            self.log_hypervolume(pareto_front)
-            best_gen, knee_score = self.pick_knee(pareto_front)
+            self.log_hypervolume(pareto_front, archive_items=self.archive.items)
+            best_gen, compromise_score = self.pick_compromise(pareto_front)
 
-            if knee_score < best_knee_score:
-                best_knee_score = knee_score
+            if compromise_score < best_compromise_score:
+                best_compromise_score = compromise_score
                 best_individual = toolbox.clone(best_gen)
                 best_fitness = tuple(best_individual.fitness.values)
-                best_history.append(best_fitness)
                 stale = 0
             else:
                 stale += 1
-            self.log_best(gen + 1, toolbox.clone(best_gen), reset=(gen == 0))
 
             if stale >= self.NO_IMPROVE_PATIENCE:
                 if self.print_evolution:
@@ -798,6 +926,7 @@ class Optimizer(object):
                 pareto_front_snapshots.append((gen + 1, front_fit, knee_fit))
                 if self.print_evolution:
                     self.plot_pareto_evolution(pareto_front_snapshots)
+                    self.plot_hypervolume()
             if (gen + 1) % 50 == 0 and self.return_pareto:
                 if self.output_path is not None:
                     save_dir = os.path.join(self.output_path, "pareto_snapshots")
@@ -809,4 +938,26 @@ class Optimizer(object):
                 np.save(os.path.join(save_dir, f"pareto_genes_{gen+1}.npy"), genes)
                 fitns = np.array([ind.fitness.values for ind in pareto_front], dtype=float)
                 np.save(os.path.join(save_dir, f"pareto_fitness_{gen+1}.npy"), fitns)
+
+            stop_reason = self._should_stop(gen)
+            if stop_reason is not None:
+                if self.print_evolution:
+                    print(f"Early stop at generation {gen + 1}: {stop_reason}")
+                    self.plot_hypervolume()
+                break
+        if getattr(self.archive, "items", None):
+            final_pool = self.archive.items
+        else:
+            final_pool = pop
+        if final_pool:
+            final_front = tools.sortNondominated(
+                final_pool, k=len(final_pool), first_front_only=True
+            )[0]
+            self.save_archive(final_front)
+            if self.select_from_archive:
+                final_best, final_score = self.pick_compromise(final_front)
+                if final_score <= best_compromise_score:
+                    best_individual = toolbox.clone(final_best)
+                    best_fitness = tuple(best_individual.fitness.values)
+        self.save_run_metadata(best_individual, best_fitness)
         return best_individual, best_fitness
